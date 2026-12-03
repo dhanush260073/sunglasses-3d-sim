@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>3D Sunglasses + Camera + IMU + PiP Sim</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #0b1120; font-family: sans-serif; color: #f8fafc; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.88); padding: 12px; border-radius: 12px;
+      border: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      flex-wrap: wrap;
+    }
+    #vals { font-size: 13px; line-height: 1.45; }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      background: #38bdf8; color: #0f172a; border: none; padding: 9px 12px;
+      border-radius: 8px; font-weight: bold; font-size: 13px;
+    }
+    button.secondary { background: #334155; color: #f8fafc; }
+    #legend {
+      position: fixed; bottom: 12px; left: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.82); padding: 8px 12px; border-radius: 10px;
+      border: 1px solid #1e293b; font-size: 12px; line-height: 1.5;
+    }
+    #pip-box {
+      position: fixed; bottom: 12px; right: 12px; z-index: 10;
+      width: 156px; height: 112px; border-radius: 10px;
+      border: 2px solid #38bdf8; background: rgba(15, 23, 42, 0.55);
+      pointer-events: none; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    }
+    #pip-label {
+      position: fixed; bottom: 104px; right: 20px; z-index: 11;
+      font-size: 11px; font-weight: bold; color: #bae6fd;
+      background: rgba(15, 23, 42, 0.85); padding: 2px 6px; border-radius: 5px;
+      pointer-events: none;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <div id="hud">
+    <div id="vals">IMU: Waiting...<br>α: 0° | β: 0° | γ: 0°</div>
+    <div class="btns">
+      <button onclick="startGyro()">Enable Motion</button>
+      <button class="secondary" onclick="zeroAngles()">Zero</button>
+      <button class="secondary" onclick="toggleFov()">FOV Cone</button>
+      <button class="secondary" onclick="togglePip()">PiP View</button>
+    </div>
+  </div>
+
+  <div id="legend">
+    <b>Dark Blue Box + Lens:</b> ESP32 Camera Module<br>
+    <b>Green Chip + RGB Axes:</b> IMU Sensor (X/Y/Z)
+  </div>
+
+  <div id="pip-label">ESP32 CAM VIEW</div>
+  <div id="pip-box"></div>
+
+  <script>
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(1.6, 1.5, 5.6);
+    camera.lookAt(0, 0, -0.4);
+
+    const camViewCamera = new THREE.PerspectiveCamera(65, 156 / 112, 0.05, 100);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setScissorTest(true);
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.95);
+    keyLight.position.set(4, 6, 5);
+    scene.add(keyLight);
+    scene.add(new THREE.GridHelper(9, 9, 0x334155, 0x1e293b));
+
+    const markerMat1 = new THREE.MeshStandardMaterial({ color: 0xf59e0b });
+    const markerMat2 = new THREE.MeshStandardMaterial({ color: 0xec4899 });
+    const beacon1 = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), markerMat1);
+    beacon1.position.set(0.8, 0.35, -4.5);
+    scene.add(beacon1);
+
+    const beacon2 = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), markerMat2);
+    beacon2.position.set(-1.1, -0.1, -5.2);
+    scene.add(beacon2);
+
+    const glasses = new THREE.Group();
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.25, metalness: 0.55 });
+    const sunLensMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x082f49,
+      emissiveIntensity: 0.25,
+      transparent: true,
+      opacity: 0.78,
+      roughness: 0.08,
+      metalness: 0.4
+    });
+
+    [-0.98, 0.98].forEach(x => {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.075, 16, 36), frameMat);
+      rim.position.x = x;
+      glasses.add(rim);
+
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.68, 32), sunLensMat);
+      lens.position.x = x;
+      glasses.add(lens);
+    });
+
+    const browBar = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.08, 0.08), frameMat);
+    browBar.position.set(0, 0.68, 0);
+    glasses.add(browBar);
+
+    const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.56, 12), frameMat);
+    bridge.rotation.z = Math.PI / 2;
+    bridge.position.set(0, 0.12, 0);
+    glasses.add(bridge);
+
+    [-1.7, 1.7].forEach(x => {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, 2.5), frameMat);
+      arm.position.set(x, 0.1, -1.25);
+      glasses.add(arm);
+    });
+
+    const camGroup = new THREE.Group();
+    camGroup.position.set(1.62, 0.46, 0.05);
+
+    const camBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.34, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.4, metalness: 0.3 })
+    );
+    camGroup.add(camBody);
+
+    const lensBarrel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.12, 0.18, 20),
+      new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.2, metalness: 0.7 })
+    );
+    lensBarrel.rotation.x = Math.PI / 2;
+    lensBarrel.position.set(0, 0, -0.18);
+    camGroup.add(lensBarrel);
+
+    const lensGlass = new THREE.Mesh(
+      new THREE.CircleGeometry(0.09, 20),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.05, metalness: 0.8 })
+    );
+    lensGlass.rotation.y = Math.PI;
+    lensGlass.position.set(0, 0, -0.275);
+    camGroup.add(lensGlass);
+
+    const camOpticalOrigin = new THREE.Object3D();
+    camOpticalOrigin.position.set(0, 0, -0.32);
+    camGroup.add(camOpticalOrigin);
+
+    const camLookTarget = new THREE.Object3D();
+    camLookTarget.position.set(0, 0, -3.5);
+    camGroup.add(camLookTarget);
+
+    const fovCone = new THREE.Mesh(
+      new THREE.ConeGeometry(1.1, 2.6, 24, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14, side: THREE.DoubleSide })
+    );
+    fovCone.rotation.x = -Math.PI / 2;
+    fovCone.position.set(0, 0, -1.58);
+    camGroup.add(fovCone);
+
+    glasses.add(camGroup);
+
+    const imuGroup = new THREE.Group();
+    imuGroup.position.set(1.74, 0.14, -0.75);
+
+    const imuChip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.12, 0.32),
+      new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.35, metalness: 0.4 })
+    );
+    imuGroup.add(imuChip);
+
+    const imuAxes = new THREE.AxesHelper(0.65);
+    imuGroup.add(imuAxes);
+
+    glasses.add(imuGroup);
+    scene.add(glasses);
+
+    let baseAlpha = null, baseBeta = null, baseGamma = null;
+    let curAlpha = 0, curBeta = 0, curGamma = 0;
+    let showPip = true;
+    const valsEl = document.getElementById("vals");
+    const pipBox = document.getElementById("pip-box");
+    const pipLabel = document.getElementById("pip-label");
+
+    function handleOrientation(e) {
+      if (e.beta === null && e.gamma === null) return;
+      curAlpha = e.alpha || 0;
+      curBeta = e.beta || 0;
+      curGamma = e.gamma || 0;
+
+      if (baseBeta === null) {
+        baseAlpha = curAlpha;
+        baseBeta = curBeta;
+        baseGamma = curGamma;
+      }
+
+      const relBeta = curBeta - baseBeta;
+      const relGamma = curGamma - baseGamma;
+      const relAlpha = curAlpha - baseAlpha;
+
+      glasses.rotation.order = "YXZ";
+      glasses.rotation.x = THREE.MathUtils.degToRad(relBeta);
+      glasses.rotation.y = THREE.MathUtils.degToRad(relAlpha * 0.5);
+      glasses.rotation.z = THREE.MathUtils.degToRad(-relGamma);
+
+      valsEl.innerHTML = `IMU: Active<br>α: ${relAlpha.toFixed(0)}° | β: ${relBeta.toFixed(0)}° | γ: ${relGamma.toFixed(0)}°`;
+    }
+
+    async function startGyro() {
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res !== "granted") {
+          valsEl.innerHTML = "Permission denied";
+          return;
+        }
+      }
+      window.addEventListener("deviceorientation", handleOrientation, true);
+      valsEl.innerHTML = "IMU: Listening... tilt phone";
+    }
+
+    function zeroAngles() {
+      baseAlpha = curAlpha;
+      baseBeta = curBeta;
+      baseGamma = curGamma;
+    }
+
+    function toggleFov() {
+      fovCone.visible = !fovCone.visible;
+    }
+
+    function togglePip() {
+      showPip = !showPip;
+      pipBox.style.display = showPip ? "block" : "none";
+      pipLabel.style.display = showPip ? "block" : "none";
+    }
+
+    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission !== "function") {
+      window.addEventListener("deviceorientation", handleOrientation, true);
+    }
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function syncPipCamera() {
+      glasses.updateMatrixWorld(true);
+      const originPos = new THREE.Vector3();
+      const targetPos = new THREE.Vector3();
+      camOpticalOrigin.getWorldPosition(originPos);
+      camLookTarget.getWorldPosition(targetPos);
+      camViewCamera.position.copy(originPos);
+      camViewCamera.lookAt(targetPos);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      renderer.setViewport(0, 0, w, h);
+      renderer.setScissor(0, 0, w, h);
+      renderer.render(scene, camera);
+
+      if (showPip) {
+        syncPipCamera();
+        const pipW = 156;
+        const pipH = 112;
+        const margin = 12;
+        renderer.setViewport(w - pipW - margin, margin, pipW, pipH);
+        renderer.setScissor(w - pipW - margin, margin, pipW, pipH);
+        renderer.render(scene, camViewCamera);
+      }
+    }
+    animate();
+  </script>
+</body>
+</html>
